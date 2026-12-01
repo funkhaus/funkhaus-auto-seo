@@ -28,7 +28,7 @@ function fh_seo_azure_post_analyze( $attachment_id ) {
 	);
 
 	$response = wp_remote_post(
-		fh_seo_azure_endpoint() . '/vision/v3.1/analyze?visualFeatures=Brands,Description,Tags&details=Celebrities,Landmarks',
+		fh_seo_azure_endpoint() . '/vision/v3.2/analyze?visualFeatures=Brands,Description,Tags&details=Celebrities,Landmarks',
 		array(
 			'body'    => wp_json_encode( $body ),
 			'headers' => array(
@@ -58,7 +58,7 @@ function fh_seo_azure_post_area_of_interest( $attachment_id ) {
 	);
 
 	$response = wp_remote_post(
-		fh_seo_azure_endpoint() . '/vision/v3.1/areaOfInterest',
+		fh_seo_azure_endpoint() . '/vision/v3.2/areaOfInterest',
 		array(
 			'body'    => wp_json_encode( $body ),
 			'headers' => array(
