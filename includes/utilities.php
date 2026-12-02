@@ -107,3 +107,34 @@ function fh_seo_get_total_new_attachments() {
 
 	return $query->found_posts;
 }
+
+/**
+ * Default plugin settings.
+ *
+ * @return array
+ */
+function fh_seo_default_settings() {
+	return array(
+		'api_key'          => '',
+		'endpoint'         => 'https://auto-seo.cognitiveservices.azure.com',
+		'set_focal_points' => true,
+		'rename_files'     => false,
+		'write_captions'   => false,
+	);
+}
+
+/**
+ * Get the plugin settings, with defaults filled in for anything not saved yet.
+ *
+ * @return array
+ */
+function fh_seo_get_settings() {
+	$settings = wp_parse_args( (array) get_option( 'fh_seo_settings', array() ), fh_seo_default_settings() );
+
+	// An emptied endpoint field falls back to the default.
+	if ( empty( $settings['endpoint'] ) ) {
+		$settings['endpoint'] = fh_seo_default_settings()['endpoint'];
+	}
+
+	return $settings;
+}

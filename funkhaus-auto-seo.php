@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Auto SEO
  * Description: Automatically implement SEO best practices using the power of AI.
- * Version: 2.11
+ * Version: 3.0.0
  * Author: Funkhaus
  * Plugin URI: https://github.com/funkhaus/auto-seo
  * Author URI: http://funkhaus.us
@@ -43,10 +43,7 @@ if ( ! fh_seo_is_gd_enabled() ) {
  * Plugin activated, setup default options
  */
 function fh_seo_plugin_activated() {
-	$defaults = array(
-		'api_key' => '',
-	);
-	add_option( 'fh_seo_settings', $defaults );
+	add_option( 'fh_seo_settings', fh_seo_default_settings() );
 }
 register_activation_hook( __FILE__, 'fh_seo_plugin_activated' );
 
@@ -77,7 +74,7 @@ function fh_seo_convert( $upload, $context ) {
 }
 
 /**
- * Rename file and add meta data via Azure.
+ * Set colors, blurhash, alt text and focal point of an image. Optionally caption and rename it too.
  *
  * @param int $attachment_id Attachment ID.
  */
@@ -105,19 +102,53 @@ function fh_seo_rename_and_discribe( $attachment_id ) {
 	$output['set_blurhash'] = fh_seo_attachment_set_bluehash( $attachment_id );
 
 	// Abort now if no API key
-	$options = get_option( 'fh_seo_settings' );
-	if ( empty( $options['api_key'] ) ) {
+	$settings = fh_seo_get_settings();
+	if ( empty( $settings['api_key'] ) ) {
 		return false;
 	}
 
-	// Name and caption attachment
-	$output['set_metadata'] = fh_seo_attachment_set_name_and_caption( $attachment_id );
+	// Only ask Azure for what this image is missing
+	$features = array();
+	if ( fh_seo_attachment_needs_description( $attachment_id ) ) {
+		$features[] = 'caption';
+	}
+	if ( fh_seo_attachment_needs_focal_point( $attachment_id ) ) {
+		$features[] = 'smartCrops';
+	}
+
+	// Nothing missing, so no need to spend an Azure request
+	if ( empty( $features ) ) {
+		update_post_meta( $attachment_id, 'fh_seo_timestamp', date( 'Y-m-d H:i:s' ) ); // phpcs:ignore WordPress.DateTime.RestrictedFunctions.date_date
+		$output['processed'] = true;
+
+		return $output;
+	}
+
+	// Send image to Azure for AI analyzing. Don't timestamp failures, so they get picked up by the next regeneration.
+	$azure_data = fh_seo_azure_analyze( $attachment_id, $features );
+	if ( is_wp_error( $azure_data ) ) {
+		$output['error'] = $azure_data->get_error_message();
+
+		// Rate limited (the free tier allows 20 transactions a minute). The regeneration loop waits, then tries this image again.
+		$error_data = (array) $azure_data->get_error_data();
+		if ( ( $error_data['status'] ?? 0 ) === 429 ) {
+			$output['rate_limited'] = true;
+			$output['retry_after']  = $error_data['retry_after'] ?? 0;
+		}
+		error_log( 'Auto SEO: attachment ' . $attachment_id . ' failed - ' . $output['error'] ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+
+		return $output;
+	}
+
+	// Alt text, and optionally caption and rename
+	$output['set_metadata'] = fh_seo_attachment_set_name_and_caption( $attachment_id, $azure_data );
 
 	// Set focal point
-	$output['set_focal_point'] = fh_seo_attachment_set_focal_point( $attachment_id );
+	$output['set_focal_point'] = fh_seo_attachment_set_focal_point( $attachment_id, $azure_data );
 
 	// Save a timestamp so we know image was processed already
 	update_post_meta( $attachment_id, 'fh_seo_timestamp', date( 'Y-m-d H:i:s' ) ); // phpcs:ignore WordPress.DateTime.RestrictedFunctions.date_date
+	$output['processed'] = true;
 
 	return $output;
 }

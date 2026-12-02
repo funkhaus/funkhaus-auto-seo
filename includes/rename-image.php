@@ -11,102 +11,132 @@
 require_once ABSPATH . 'wp-admin/includes/image.php';
 
 /**
- * Handles doing a renames and caption of a file.
+ * Don't let Azure guess the gender of people in an image.
+ * Azure's own gender-neutral option replaces inside words too ("many buildings" becomes "persony buildings").
+ *
+ * @param string $caption Caption from Azure.
+ *
+ * @return string
+ */
+function fh_seo_neutralize_caption( $caption ) {
+	$replacements = array(
+		'/\b(man|woman|gentleman|lady)\b/i'    => 'person',
+		'/\b(men|women|gentlemen|ladies)\b/i'  => 'people',
+		'/\b(boy|girl)\b/i'                    => 'child',
+		'/\b(boys|girls)\b/i'                  => 'children',
+		'/\b(his|her)\b/i'                     => 'their',
+		'/\b(himself|herself)\b/i'             => 'themselves',
+	);
+
+	return preg_replace( array_keys( $replacements ), array_values( $replacements ), $caption );
+}
+
+/**
+ * Build the description of an image from Azure's caption, prefixed with the title of the post it's attached to.
+ * e.g. "OCVIBE: A group of people walking on a street".
+ *
+ * @param int    $attachment_id The WP post_id for the attachment.
+ * @param object $azure_data    Response from fh_seo_azure_analyze().
+ *
+ * @return string Empty if Azure had no caption, or wasn't confident enough in it.
+ */
+function fh_seo_attachment_description( $attachment_id, $azure_data ) {
+	$caption    = trim( $azure_data->captionResult->text ?? '' );
+	$confidence = (float) ( $azure_data->captionResult->confidence ?? 0 );
+
+	/**
+	 * Filters the minimum confidence (0-1) Azure must have in a caption before it's used.
+	 *
+	 * @param float $min_confidence Default 0.5.
+	 */
+	$min_confidence = apply_filters( 'fh_seo_caption_min_confidence', 0.5 );
+
+	if ( $caption === '' || $confidence < $min_confidence ) {
+		return '';
+	}
+
+	$description = ucfirst( fh_seo_neutralize_caption( $caption ) );
+
+	// Add context from the post this image was uploaded to.
+	$parent_id = wp_get_post_parent_id( $attachment_id );
+	if ( $parent_id && get_post_type( $parent_id ) !== 'attachment' ) {
+		$title = wp_strip_all_tags( html_entity_decode( get_the_title( $parent_id ), ENT_QUOTES, 'UTF-8' ) );
+
+		// Remove invisible characters (zero-width spaces etc.) that get pasted into titles
+		$title = trim( preg_replace( '/[\x{00AD}\x{200B}-\x{200D}\x{2060}\x{FEFF}]/u', '', $title ) );
+
+		if ( $title !== '' ) {
+			$description = $title . ': ' . $description;
+		}
+	}
+
+	return $description;
+}
+
+/**
+ * Should Azure be asked to caption an image? Only when something will be written from it.
  *
  * @param int $attachment_id The WP post_id for the attachment.
  *
- * @return WP_error | int | bool Returns a WP-Error on network fail, or the ID of the attachment on success. False if nothing updated.
+ * @return bool
  */
-function fh_seo_attachment_set_name_and_caption( $attachment_id ) {
+function fh_seo_attachment_needs_description( $attachment_id ) {
+	$settings = fh_seo_get_settings();
 
-	// Send image to Azure for AI analyzing
-	$azure_data = fh_seo_azure_post_analyze( $attachment_id );
-
-	// Abort early if network error
-	if ( is_wp_error( $azure_data ) ) {
-		return $azure_data;
+	if ( $settings['rename_files'] ) {
+		return true;
 	}
 
-	// Setup post args to save
-	$args = array(
-		'ID' => $attachment_id,
-	);
-
-	// Some defaults
-	$celebrities = '';
-	$brands      = '';
-
-	// Collect celebrity names in image
-	if ( ! empty( $azure_data->categories[0]->detail->celebrities ) ) {
-		$celebrities = $azure_data->categories[0]->detail->celebrities;
-
-		// Turn array of objects into names
-		$names = array_map(
-			function ( $obj ) {
-				return $obj->name;
-			},
-			$celebrities
-		);
-
-		// Set as string of celebrity names
-		$celebrities = implode( ', ', $names ) . ' - ';
+	if ( $settings['write_captions'] && trim( (string) get_post_field( 'post_excerpt', $attachment_id ) ) === '' ) {
+		return true;
 	}
 
-	// Collect brand names in image
-	if ( ! empty( $azure_data->brands ) ) {
-		$brands = $azure_data->brands;
+	return trim( (string) get_post_meta( $attachment_id, '_wp_attachment_image_alt', true ) ) === '';
+}
 
-		// Turn array of objects into names
-		$names = array_map(
-			function ( $obj ) {
-				return $obj->name;
-			},
-			$brands
-		);
+/**
+ * Sets the alt text of an image. Optionally (see plugin settings) also captions and renames it.
+ * Existing alt text and captions are never overwritten.
+ *
+ * @param int    $attachment_id The WP post_id for the attachment.
+ * @param object $azure_data    Response from fh_seo_azure_analyze().
+ *
+ * @return int|bool The ID of the attachment on success. False if nothing was updated.
+ */
+function fh_seo_attachment_set_name_and_caption( $attachment_id, $azure_data ) {
+	$settings    = fh_seo_get_settings();
+	$description = fh_seo_attachment_description( $attachment_id, $azure_data );
 
-		// Set as string of brand names
-		$brands = implode( ', ', $names ) . ' - ';
+	if ( $description === '' ) {
+		return false;
 	}
 
-	// Rename file to discription tags
-	if ( ! empty( $azure_data->description->tags ) ) {
+	$updated = false;
 
-		// Get tags
-		$tags = $azure_data->description->tags;
-		$tags = implode( ' ', $tags );
-
-		// Prepend with celebrities names if we have them
-		$name = ucwords( $celebrities ) . ucwords( $brands ) . ucfirst( $tags );
-		$name = trim( $name );
-
-		// Rename file (this will santize the filename too)
-		fh_seo_attachment_rename( $attachment_id, strtolower( $name ) );
+	// Add alt text
+	if ( trim( (string) get_post_meta( $attachment_id, '_wp_attachment_image_alt', true ) ) === '' ) {
+		update_post_meta( $attachment_id, '_wp_attachment_image_alt', $description );
+		$updated = true;
 	}
 
 	// Add caption
-	if ( ! empty( $azure_data->description->captions[0] ) ) {
-		$caption              = $azure_data->description->captions[0]->text;
-		$caption              = $caption . '.';
-		$args['post_excerpt'] = ucfirst( $caption );
-	}
-
-	// Add alt text based on image tags
-	if ( ! empty( $azure_data->tags ) ) {
-		// Turn array of objects into names
-		$names = array_map(
-			function ( $obj ) {
-				return $obj->name;
-			},
-			$azure_data->tags
+	if ( $settings['write_captions'] && trim( (string) get_post_field( 'post_excerpt', $attachment_id ) ) === '' ) {
+		wp_update_post(
+			array(
+				'ID'           => $attachment_id,
+				'post_excerpt' => $description . '.',
+			)
 		);
-
-		// Save as string of tag names
-		$image_tags = implode( ' ', $names );
-		update_post_meta( $attachment_id, '_wp_attachment_image_alt', $image_tags );
+		$updated = true;
 	}
 
-	// Save post data and return
-	return wp_update_post( $args );
+	// Rename file (this will santize the filename too)
+	if ( $settings['rename_files'] ) {
+		fh_seo_attachment_rename( $attachment_id, strtolower( $description ) );
+		$updated = true;
+	}
+
+	return $updated ? $attachment_id : false;
 }
 
 /**
