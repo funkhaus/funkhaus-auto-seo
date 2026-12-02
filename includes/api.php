@@ -23,7 +23,7 @@ function fh_seo_generate( $request ) {
 		$args           = array(
 			'post_type'      => 'attachment',
 			'post_mime_type' => array( 'image/jpeg', 'image/gif', 'image/png' ),
-			'posts_per_page' => 2,
+			'posts_per_page' => FH_SEO_BATCH_SIZE,
 			'offset'         => $offset,
 			'meta_query'     => array(
 				array(
@@ -36,9 +36,18 @@ function fh_seo_generate( $request ) {
 		$attachment_ids = get_posts( $args );
 	}
 
-	// Regenerate each
+	// Regenerate each. An image that throws is reported as failed, so the rest of the run carries on.
 	foreach ( $attachment_ids as $attachment_id ) {
-		$output['data'][] = fh_seo_rename_and_discribe( $attachment_id );
+		try {
+			$output['data'][] = fh_seo_rename_and_discribe( $attachment_id );
+		} catch ( Throwable $e ) {
+			error_log( 'Auto SEO: attachment ' . $attachment_id . ' failed - ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+
+			$output['data'][] = array(
+				'id'    => $attachment_id,
+				'error' => $e->getMessage(),
+			);
+		}
 	}
 
 	// Include query meta always

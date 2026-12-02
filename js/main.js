@@ -10,6 +10,8 @@ var fhSeo = {
     completed: 0,
     failed: 0,
     running: false,
+    batchSize: parseInt(fh_seo_vars.batch_size) || 2,
+    requestFailures: 0,
     
     // Start any needed scripts
 	init: function(){
@@ -54,8 +56,20 @@ var fhSeo = {
                 body: JSON.stringify({ offset: fhSeo.failed })
             });
             
-            // Process response
-            var data = await response.json();
+            // A request that crashed or timed out sends back an error page, not JSON
+            var data = null;
+            if(response.ok) {
+                try {
+                    data = await response.json();
+                } catch(e) {
+                    data = null;
+                }
+            }
+            if(!data) {
+                fhSeo.requestFailed(response.status);
+                return;
+            }
+            fhSeo.requestFailures = 0;
             var items = data.data || [];
             
             // Save new nonce for next batch request
@@ -80,11 +94,41 @@ var fhSeo = {
             }
             
     	} catch(e) {
-            alert("There was an error when trying to regenerate.", e);
-            $j('#page-fh-seo-options .fh-seo-log').prepend('<span class="log-item status-failed">' + e + '</span>');
+            // The request never got an answer (connection dropped, for example)
             console.log(e);
-            fhSeo.finished();
+            fhSeo.requestFailed(0);
     	}
+	},
+
+	// A whole request failed, so nothing says which image caused it. Skip that batch and carry on.
+	// Skipped images aren't marked as processed, so the next regeneration tries them again.
+	requestFailed: function(status){
+        var $log = $j('#page-fh-seo-options .fh-seo-log');
+        var reason = status ? 'HTTP ' + status : 'no response';
+
+        // Logged out or not allowed, so every request would fail the same way
+        if(status === 401 || status === 403) {
+            $log.prepend('<span class="log-item status-failed">Not allowed (' + reason + '). Reload this page, log in again, and restart.</span>\n');
+            fhSeo.finished();
+            return;
+        }
+
+        fhSeo.requestFailures = fhSeo.requestFailures + 1;
+        if(fhSeo.requestFailures >= 5) {
+            $log.prepend('<span class="log-item status-failed">Stopped after 5 failed requests in a row (' + reason + ').</span>\n');
+            fhSeo.finished();
+            return;
+        }
+
+        // Count the batch as failed, which also moves the offset past it
+        fhSeo.failed = fhSeo.failed + fhSeo.batchSize;
+        fhSeo.completed = fhSeo.completed + fhSeo.batchSize;
+        var $fail = $j('#page-fh-seo-options .total-fail');
+        $fail.text( parseInt($fail.text()) + fhSeo.batchSize );
+        $j('#page-fh-seo-options').addClass('log-enabled');
+        $log.prepend('<span class="log-item status-failed">Request failed (' + reason + '), skipping ' + fhSeo.batchSize + ' images</span>\n');
+
+        setTimeout(fhSeo.runBatch, 2000);
 	},
 	
 	// Seconds to wait before the next batch, if any item in this one was rate limited

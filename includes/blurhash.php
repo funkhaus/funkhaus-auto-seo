@@ -19,8 +19,16 @@ use kornrunner\Blurhash\Blurhash;
  */
 function fh_seo_attachment_set_bluehash( $attachment_id, $components_x = 4, $components_y = 4 ) {
 
-	$path  = get_attached_file( $attachment_id );
+	$path = fh_seo_local_image_path( $attachment_id );
+	if ( $path === '' ) {
+		return false;
+	}
+
 	$image = imagecreatefromstring( file_get_contents( $path ) ); // phpcs:ignore
+	if ( ! $image ) {
+		return false;
+	}
+
 	$width = imagesx( $image );
 
 	$max_width = 20;

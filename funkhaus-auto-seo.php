@@ -14,6 +14,11 @@
 define( 'FH_AS_PATH', plugin_dir_path( __FILE__ ) );
 
 /**
+ * How many images each regeneration request handles. Kept small so a request finishes well inside PHP's time limit.
+ */
+define( 'FH_SEO_BATCH_SIZE', 2 );
+
+/**
  * Import required files
  */
 require_once FH_AS_PATH . 'lib/load.php';
@@ -95,11 +100,12 @@ function fh_seo_rename_and_discribe( $attachment_id ) {
 			return false;
 	}
 
-	// Set color first as we don't need Azure for this
-	$output['set_color'] = fh_seo_attachment_set_colors( $attachment_id );
+	// Set color first as we don't need Azure for this. These load the image into memory, so give them room.
+	wp_raise_memory_limit( 'image' );
+	$output['set_color'] = fh_seo_run_local_step( 'fh_seo_attachment_set_colors', $attachment_id );
 
 	// Set blurhash
-	$output['set_blurhash'] = fh_seo_attachment_set_bluehash( $attachment_id );
+	$output['set_blurhash'] = fh_seo_run_local_step( 'fh_seo_attachment_set_bluehash', $attachment_id );
 
 	// Abort now if no API key
 	$settings = fh_seo_get_settings();
@@ -177,8 +183,9 @@ function fh_seo_admin_scripts( $hook_suffix ) {
 
 		// Import some JS vars from PHP
 		$js_vars = array(
-			'api_url' => site_url( '/wp-json/auto-seo' ),
-			'nonce'   => wp_create_nonce( 'wp_rest' ),
+			'api_url'    => site_url( '/wp-json/auto-seo' ),
+			'nonce'      => wp_create_nonce( 'wp_rest' ),
+			'batch_size' => FH_SEO_BATCH_SIZE,
 		);
 
 		wp_add_inline_script(

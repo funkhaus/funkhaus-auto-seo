@@ -109,6 +109,63 @@ function fh_seo_get_total_new_attachments() {
 }
 
 /**
+ * Get the path of an image file that's safe to load into memory, for the color and blurhash steps.
+ * Neither needs full resolution, so use the large size when there is one. A brand new upload has no sizes yet,
+ * and falls back to the original, unless it's missing or so big that decoding it could exhaust PHP's memory.
+ *
+ * @param int $attachment_id Attachment ID.
+ * @return string File path, or an empty string when there's nothing safe to load.
+ */
+function fh_seo_local_image_path( $attachment_id ) {
+	$large = image_get_intermediate_size( $attachment_id, 'large' );
+	if ( ! empty( $large['path'] ) ) {
+		$uploads = wp_get_upload_dir();
+		$path    = trailingslashit( $uploads['basedir'] ) . $large['path'];
+
+		if ( file_exists( $path ) ) {
+			return $path;
+		}
+	}
+
+	$original = get_attached_file( $attachment_id );
+	if ( ! $original || ! file_exists( $original ) ) {
+		return '';
+	}
+
+	// Only reads the file header. A decoded image needs around 5 bytes of memory per pixel.
+	$size = wp_getimagesize( $original );
+	if ( empty( $size[0] ) || empty( $size[1] ) ) {
+		return '';
+	}
+
+	/**
+	 * Filters the largest original, in pixels, that will be loaded into memory.
+	 *
+	 * @param int $max_pixels Defaults to 30 megapixels.
+	 */
+	$max_pixels = apply_filters( 'fh_seo_max_local_pixels', 30000000 );
+
+	return $size[0] * $size[1] > $max_pixels ? '' : $original;
+}
+
+/**
+ * Run one of the local image steps (color, blurhash), so that a file it can't handle doesn't stop everything else.
+ *
+ * @param callable $callback      Function that takes the attachment ID.
+ * @param int      $attachment_id Attachment ID.
+ * @return mixed The callback's result, or false if it threw.
+ */
+function fh_seo_run_local_step( $callback, $attachment_id ) {
+	try {
+		return call_user_func( $callback, $attachment_id );
+	} catch ( Throwable $e ) {
+		error_log( 'Auto SEO: attachment ' . $attachment_id . ' failed in ' . $callback . ' - ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+
+		return false;
+	}
+}
+
+/**
  * Default plugin settings.
  *
  * @return array
