@@ -18,7 +18,11 @@ use ColorThief\Image\Adapter\GdAdapter;
 function fh_seo_attachment_set_colors( $attachment_id ) {
 	fh_load_colorthief();
 
-	$path = get_attached_file( $attachment_id );
+	$path = fh_seo_local_image_path( $attachment_id );
+	if ( $path === '' ) {
+		return false;
+	}
+
 	try {
 		$dominant_color = ColorThief::getColor( $path );
 	} catch ( Exception $e ) {
